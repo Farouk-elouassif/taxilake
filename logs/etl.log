@@ -1,2 +1,23 @@
 DEBUG:extract.extract:this should h
 DEBUG:__main__:this should h
+WARNING:__main__:Could not parse logs/processed_files.json, assuming no files processed yet.
+INFO:__main__:Loading data from /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet...
+ERROR:__main__:Failed to read parquet file /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet: Unable to find a usable engine; tried using: 'pyarrow', 'fastparquet'.
+A suitable version of pyarrow or fastparquet is required for parquet support.
+Trying to import the above resulted in these errors:
+ - `Import pyarrow` failed. pyarrow is required for parquet support. Use pip or conda to install the pyarrow package.
+ - `Import fastparquet` failed. fastparquet is required for parquet support. Use pip or conda to install the fastparquet package.
+WARNING:__main__:Could not parse logs/processed_files.json, assuming no files processed yet.
+INFO:__main__:Loading data from /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet...
+INFO:__main__:Successfully loaded /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet into memory.
+WARNING:__main__:Could not parse logs/processed_files.json, assuming no files processed yet.
+INFO:__main__:Loading data from /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet...
+INFO:__main__:Successfully loaded /home/farouk/Desktop/taxilake/taxidata/yellow_tripdata_2009-01.parquet into memory.
+INFO:__main__:Processing ../taxidata/yellow_tripdata_2009-01.parquet
+WARNING:__main__:Could not parse logs/processed_files.json, assuming no files processed yet.
+INFO:__main__:Loading data from ../taxidata/yellow_tripdata_2009-01.parquet...
+INFO:__main__:Successfully loaded ../taxidata/yellow_tripdata_2009-01.parquet into memory.
+INFO:__main__:Splitting data using pickup column: Trip_Pickup_DateTime
+INFO:__main__:Saving data to ../lakehouse/bronze partitioned by year, month, day...
+INFO:__main__:Successfully saved yellow_tripdata_2009-01.parquet to Bronze layer.
+INFO:__main__:Marked yellow_tripdata_2009-01.parquet as processed.

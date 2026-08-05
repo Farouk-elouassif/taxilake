@@ -12,13 +12,15 @@
 # 5. split data by pickup date
     # problem: may introcude some data to go into diffrent month (after 12am pickups)
 # 6. load data into bronze with format bronze/year=/month=/day=
+# 7. one problem has been noticed, the schema ovultion, the col names can
+# can be changed over time and need to be handeled
 
 import pandas as pd
 import logging
 import settings
 import os
 import json
-
+import pyarrow
 # config for logger
 logger = logging.getLogger(__name__)
 logging.basicConfig(filename=settings.LOG_FILE, encoding='utf-8', level=logging.DEBUG)
@@ -63,16 +65,86 @@ def load_data(path):
         logger.error(f"Failed to read parquet file {path}: {e}")
         return None
 
-def split_data():
+def split_data(df):
     """
         we should get the data frame from the load_data function
         split the data by the pickup date
     """
-    pass
+    if df is None or df.empty:
+        return df
+    
+    pickup_col = "Trip_Pickup_DateTime"
+    logger.info(f"Splitting data using pickup column: {pickup_col}")
+    
+    # Ensure it is datetime
+    df[pickup_col] = pd.to_datetime(df[pickup_col])
+    
+    # Create partitioning columns
+    df['year'] = df[pickup_col].dt.year
+    df['month'] = df[pickup_col].dt.month
+    df['day'] = df[pickup_col].dt.day
+    
+    return df
 
 def extract():
     """
         this is the orchestration function
     """
-    pass
+    taxidata_dir = "../taxidata"
+    if not os.path.exists(taxidata_dir):
+        logger.error(f"Data directory {taxidata_dir} not found.")
+        return
 
+    for filename in os.listdir(taxidata_dir):
+        if not filename.endswith(".parquet"):
+            continue
+
+        filepath = os.path.join(taxidata_dir, filename)
+        logger.info(f"Processing {filepath}")
+        
+        df = load_data(filepath)
+        if df is None:
+            continue
+
+        df = split_data(df)
+        if df is None:
+            continue
+            
+        bronze_path = "../lakehouse/bronze"
+        logger.info(f"Saving data to {bronze_path} partitioned by year, month, day...")
+        try:
+            df.to_parquet(
+                bronze_path, 
+                partition_cols=['year', 'month', 'day'], 
+                engine='pyarrow',
+                index=False
+            )
+            logger.info(f"Successfully saved {filename} to Bronze layer.")
+        except Exception as e:
+            logger.error(f"Failed to save {filename} to Bronze layer: {e}")
+            continue
+
+        # Update processed_files.json
+        processed_files_path = settings.PROCESSED_FILES
+        
+        processed_files = {}
+        if os.path.exists(processed_files_path):
+            with open(processed_files_path, 'r') as f:
+                try:
+                    processed_files = json.load(f)
+                except json.JSONDecodeError:
+                    pass
+                    
+        from datetime import datetime
+        processed_files[filename] = {
+            "status": "success",
+            "processed_at": datetime.now().isoformat()
+        }
+        
+        with open(processed_files_path, 'w') as f:
+            json.dump(processed_files, f, indent=4)
+            
+        logger.info(f"Marked {filename} as processed.")
+
+
+extract()
