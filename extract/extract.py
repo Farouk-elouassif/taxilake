@@ -12,7 +12,7 @@
 # 5. split data by pickup date
     # problem: may introcude some data to go into diffrent month (after 12am pickups)
 # 6. load data into bronze with format bronze/year=/month=/day=
-# 7. one problem has been noticed, the schema ovultion, the col names can
+# 7. one problem has been noticed, the schema evolution, the col names can
 # can be changed over time and need to be handeled
 
 import pandas as pd
@@ -21,6 +21,9 @@ import settings
 import os
 import json
 import pyarrow
+
+# TODO: fix the schema evolution problem
+
 # config for logger
 logger = logging.getLogger(__name__)
 logging.basicConfig(filename=settings.LOG_FILE, encoding='utf-8', level=logging.DEBUG)
@@ -40,7 +43,7 @@ def load_data(path):
         logger.error(f"File not found: {path}. Stopping pipeline.")
         return None
 
-    processed_files_path = settings.PROCESSED_FILES
+    processed_files_path = settings.PROCESSED_FILES_FILE
     processed_files = {}
 
     if os.path.exists(processed_files_path):
@@ -90,7 +93,7 @@ def extract():
     """
         this is the orchestration function
     """
-    taxidata_dir = "../taxidata"
+    taxidata_dir = settings.TAXIDATA_DIR
     if not os.path.exists(taxidata_dir):
         logger.error(f"Data directory {taxidata_dir} not found.")
         return
@@ -110,7 +113,7 @@ def extract():
         if df is None:
             continue
             
-        bronze_path = "../lakehouse/bronze"
+        bronze_path = settings.BRONZE_PATH
         logger.info(f"Saving data to {bronze_path} partitioned by year, month, day...")
         try:
             df.to_parquet(
@@ -125,7 +128,7 @@ def extract():
             continue
 
         # Update processed_files.json
-        processed_files_path = settings.PROCESSED_FILES
+        processed_files_path = settings.PROCESSED_FILES_FILE
         
         processed_files = {}
         if os.path.exists(processed_files_path):
@@ -146,5 +149,3 @@ def extract():
             
         logger.info(f"Marked {filename} as processed.")
 
-
-extract()
