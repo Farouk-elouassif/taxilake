@@ -1,5 +1,4 @@
-# import the base image (python slim 13)
-# set the wrking directory
+
 FROM python:3.12-slim
 
 WORKDIR /app
