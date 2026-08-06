@@ -23,6 +23,7 @@ import json
 import pyarrow
 
 # TODO: fix the schema evolution problem
+# NOTE: Pc crashed after running theh script due to RAM 
 
 # config for logger
 logger = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ def extract():
         logger.error(f"Data directory {taxidata_dir} not found.")
         return
 
+    import re
+
     for filename in os.listdir(taxidata_dir):
         if not filename.endswith(".parquet"):
             continue
@@ -109,20 +112,33 @@ def extract():
         if df is None:
             continue
 
-        df = split_data(df)
-        if df is None:
+        # Extract year and month from filename (e.g., yellow_tripdata_2009-01.parquet)
+        match = re.search(r'(\d{4})-(\d{2})', filename)
+        if not match:
+            logger.error(f"Could not extract year/month from {filename}. Skipping.")
             continue
             
-        bronze_path = settings.BRONZE_PATH
-        logger.info(f"Saving data to {bronze_path} partitioned by year, month, day...")
+        year, month = match.groups()
+            
+        # Create partitioned directory path based on filename's month
+        partition_dir = os.path.join(settings.BRONZE_PATH, f"year={year}", f"month={month}")
+        os.makedirs(partition_dir, exist_ok=True)
+        
+        # Determine the next part number
+        existing_parts = [f for f in os.listdir(partition_dir) if f.startswith("part-") and f.endswith(".parquet")]
+        next_part_num = len(existing_parts) + 1
+        new_filename = f"part-{next_part_num:04d}.parquet"
+        
+        output_filepath = os.path.join(partition_dir, new_filename)
+        
+        logger.info(f"Saving data to {output_filepath} (partitioned by file month)...")
         try:
             df.to_parquet(
-                bronze_path, 
-                partition_cols=['year', 'month', 'day'], 
+                output_filepath, 
                 engine='pyarrow',
                 index=False
             )
-            logger.info(f"Successfully saved {filename} to Bronze layer.")
+            logger.info(f"Successfully saved {filename} as {new_filename} to Bronze layer.")
         except Exception as e:
             logger.error(f"Failed to save {filename} to Bronze layer: {e}")
             continue
@@ -149,3 +165,4 @@ def extract():
             
         logger.info(f"Marked {filename} as processed.")
 
+extract()
