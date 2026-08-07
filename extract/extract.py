@@ -21,9 +21,12 @@ import settings
 import os
 import json
 import pyarrow
+import pyarrow.parquet as pq
 
 # TODO: fix the schema evolution problem
 # NOTE: Pc crashed after running theh script due to RAM 
+# NOTE: Working with a chunk of 10 000 lines due to Ram problems
+# TODO: FIX THE RAM PROBLEM 
 
 # config for logger
 logger = logging.getLogger(__name__)
@@ -62,7 +65,8 @@ def load_data(path):
 
     logger.info(f"Loading data from {path}...")
     try:
-        df = pd.read_parquet(path)
+        parquet_file = pq.ParquetFile(path)
+        df = next(parquet_file.iter_batches(batch_size=10000)).to_pandas()
         logger.info(f"Successfully loaded {path} into memory.")
         return df
     except Exception as e:
