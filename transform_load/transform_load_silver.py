@@ -21,8 +21,10 @@ import settings
 import json
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(filename=settings.LOG_FILE, encoding='utf-8', level=logging.DEBUG)
-
+logging.basicConfig(filename=settings.LOG_FILE, 
+                    encoding='utf-8', 
+                    level=logging.DEBUG,     
+                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 # NOTE: KEEP IN MIND SCD 1 AND 2
 # NOTE: rate_code is empty but we keep it as entitiy for future months datasets
 def load_bronze_data():
@@ -259,4 +261,3 @@ def transform_silver():
         
     logger.info("Silver transformation complete and state tracker updated.")
 
-transform_silver()

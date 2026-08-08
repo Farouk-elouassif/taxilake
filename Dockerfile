@@ -7,9 +7,9 @@ COPY requirements.txt /app/
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . /app/
+COPY . /app/etl
 
 RUN useradd app
 USER app
 
-CMD ["python3", "main.py"]
+CMD ["python3", "etl/main.py"]

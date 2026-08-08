@@ -14,7 +14,10 @@ import logging
 import json
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(filename=settings.LOG_FILE, encoding='utf-8', level=logging.DEBUG)
+logging.basicConfig(filename=settings.LOG_FILE, 
+                    encoding='utf-8', 
+                    level=logging.DEBUG,     
+                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 def load_silver_data():
     """
@@ -208,4 +211,3 @@ def transform_gold():
         
     logger.info("Gold transformation complete and state tracker updated.")
 
-transform_gold()

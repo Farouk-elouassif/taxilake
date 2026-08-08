@@ -30,8 +30,10 @@ import pyarrow.parquet as pq
 
 # config for logger
 logger = logging.getLogger(__name__)
-logging.basicConfig(filename=settings.LOG_FILE, encoding='utf-8', level=logging.DEBUG)
-
+logging.basicConfig(filename=settings.LOG_FILE, 
+                    encoding='utf-8', 
+                    level=logging.DEBUG,     
+                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 # function to load data into memroy
 def load_data(path):
     """
@@ -169,4 +171,3 @@ def extract():
             
         logger.info(f"Marked {filename} as processed.")
 
-extract()
