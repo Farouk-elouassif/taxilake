@@ -25,7 +25,7 @@ import pyarrow.parquet as pq
 
 # TODO: fix the schema evolution problem
 # NOTE: Pc crashed after running theh script due to RAM 
-# NOTE: Working with a chunk of 10 000 lines due to Ram problems
+# NOTE: Working with a chunk of 10 000 lines due to Ram problems as current solution
 # TODO: FIX THE RAM PROBLEM 
 
 # config for logger
