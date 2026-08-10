@@ -128,7 +128,6 @@ def clean_data(df):
     # TODO: SEARCH THE SOURCE OF THE if in 'payemnt_types' problem, why does it not work?   
     # 6. Standardize payment method strings (e.g., 'CASH', 'Cash' -> 'CASH')
     df['payment_type'] = df['payment_type'].str.strip().str.lower()
-    logger.info(df['payment_type'])
     logger.info(f"Finished data cleaning. Shape changed from {initial_shape} to {df.shape}.")
     return df
 

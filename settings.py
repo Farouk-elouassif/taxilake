@@ -1,15 +1,23 @@
 import os
 
-# Dynamically resolve the directories
-# __file__ is settings.py. Its directory is the 'etl' folder.
+# Dynamically resolve directories
+# __file__ is settings.py. Its directory is the 'etl' folder (or /app inside Docker).
 ETL_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# The base project directory (taxilake) is the parent of the etl folder
-BASE_DIR = os.path.dirname(ETL_DIR)
+# If we are running inside the Docker container, ETL_DIR is '/app'.
+# In Docker, we mounted the data and lakehouse directly into '/app'.
+# Otherwise, we are local, and the data is one level up (parent of ETL_DIR).
+if ETL_DIR == "/app":
+    BASE_DIR = "/app"
+else:
+    BASE_DIR = os.path.dirname(ETL_DIR)
 
-# Ensure the logs directory actually exists before the logger tries to write to it!
+# Ensure the logs directory actually exists
 LOGS_DIR = os.path.join(ETL_DIR, "logs")
-os.makedirs(LOGS_DIR, exist_ok=True)
+try:
+    os.makedirs(LOGS_DIR, exist_ok=True)
+except PermissionError:
+    pass # In Docker, it might already exist via mounts
 
 # Logs and State Trackers
 LOG_FILE = os.path.join(LOGS_DIR, "etl.log")

@@ -1,4 +1,3 @@
-
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -7,9 +6,13 @@ COPY requirements.txt /app/
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . /app/etl
+COPY . /app/
 
-RUN useradd app
+# Create the directories and grant 777 permissions before switching users,
+# so the 'app' user never hits Permission Denied.
+RUN mkdir -p /app/logs /app/lakehouse /app/taxidata && chmod -R 777 /app
+
+RUN useradd -m app
 USER app
 
-CMD ["python3", "etl/main.py"]
+CMD ["python3", "main.py"]

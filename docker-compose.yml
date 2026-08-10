@@ -2,6 +2,6 @@ services:
   taxilake-etl:
     build: .
     volumes:
-      - ../etl/logs:/app/etl/logs
-      - ../taxidata:/app/taxidata
-      - ../lakehouse:/app/lakehouse
+      - ../etl/logs:/app/logs:z
+      - ../taxidata:/app/taxidata:z
+      - ../lakehouse:/app/lakehouse:z
