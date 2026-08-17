@@ -15,4 +15,4 @@ RUN mkdir -p /app/logs /app/lakehouse /app/taxidata && chmod -R 777 /app
 RUN useradd -m app
 USER app
 
-CMD ["python3", "main.py"]
+ENTRYPOINT ["python3", "main.py"]
