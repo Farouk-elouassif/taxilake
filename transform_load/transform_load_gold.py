@@ -19,6 +19,8 @@ logging.basicConfig(filename=settings.LOG_FILE,
                     level=logging.DEBUG,     
                     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
+# TODO: keep the after "," numbers to 2
+
 def load_silver_data():
     """
         - function to load the silver data

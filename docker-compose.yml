@@ -1,5 +1,5 @@
 services:
-  taxilake-etl:
+  taxilake:
     build: .
     volumes:
       - ../etl/logs:/app/logs:z
