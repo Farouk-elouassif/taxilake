@@ -27,6 +27,7 @@ logging.basicConfig(filename=settings.LOG_FILE,
                     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 # NOTE: KEEP IN MIND SCD 1 AND 2
 # NOTE: rate_code is empty but we keep it as entitiy for future months datasets
+# NOTE: IN THE ENTITEIS THERE IS OVERWRITE INSTEAD OF MERGE
 def load_bronze_data():
     """
         Load the raw parquet data from the Bronze layer into a Pandas DataFrame.
@@ -187,30 +188,39 @@ def augment_entities(entities):
 def save_to_silver(fact_df, entities_dict):
     """
         Save the cleaned fact table and the augmented dimension tables 
-        into the Silver layer.
+        into the Silver layer. Uses Append for facts and Merge for dimensions.
     """
+    import time
     silver_path = getattr(settings, 'SILVER_PATH', '../lakehouse/silver')
     os.makedirs(silver_path, exist_ok=True)
     
     logger.info("Saving Fact and Dimension tables to Silver layer...")
     
-    # Save the Fact Table
+    # 1. Save the Fact Table (Append by creating a new partitioned file)
     if fact_df is not None and not fact_df.empty:
         fact_path = os.path.join(silver_path, "fact_trips")
         os.makedirs(fact_path, exist_ok=True)
-        # Using a simple naming for now, though you might partition this later
-        fact_file = os.path.join(fact_path, "trips_data.parquet")
+        timestamp = int(time.time())
+        fact_file = os.path.join(fact_path, f"trips_data_{timestamp}.parquet")
         fact_df.to_parquet(fact_file, engine='pyarrow', index=False)
-        logger.info(f"Saved Fact table to {fact_file}")
+        logger.info(f"Saved Fact table partition to {fact_file}")
         
-    # Save the Dimension Tables
+    # 2. Save the Dimension Tables (Merge with existing to preserve history)
     for entity_name, entity_df in entities_dict.items():
         if not entity_df.empty:
             dim_path = os.path.join(silver_path, f"dim_{entity_name}")
             os.makedirs(dim_path, exist_ok=True)
             dim_file = os.path.join(dim_path, f"{entity_name}_data.parquet")
-            entity_df.to_parquet(dim_file, engine='pyarrow', index=False)
-            logger.info(f"Saved Dimension table {entity_name} to {dim_file}")
+            
+            if os.path.exists(dim_file):
+                old_df = pd.read_parquet(dim_file, engine='pyarrow')
+                # Concat and drop duplicates based strictly on the natural key
+                merged_df = pd.concat([old_df, entity_df]).drop_duplicates(subset=[entity_df.columns[0]], keep='first').reset_index(drop=True)
+            else:
+                merged_df = entity_df
+                
+            merged_df.to_parquet(dim_file, engine='pyarrow', index=False)
+            logger.info(f"Saved merged Dimension table {entity_name} to {dim_file}")
             
     logger.info("Successfully saved all tables to the Silver layer.")
 

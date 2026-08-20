@@ -23,10 +23,11 @@ import json
 import pyarrow
 import pyarrow.parquet as pq
 
-# TODO: fix the schema evolution problem
+# TODO: FIX SCHEMA EVOLUTION PROBLEM
 # NOTE: Pc crashed after running theh script due to RAM 
 # NOTE: Working with a chunk of 10 000 lines due to Ram problems as current solution
 # TODO: FIX THE RAM PROBLEM 
+# TODO: MIGRATE STORAGE AND DATA SOURCE INTO S3 (LOCALSTACK)
 
 # config for logger
 logger = logging.getLogger(__name__)

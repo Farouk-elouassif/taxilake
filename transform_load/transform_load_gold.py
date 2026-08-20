@@ -20,6 +20,7 @@ logging.basicConfig(filename=settings.LOG_FILE,
                     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 # TODO: keep the after "," numbers to 2
+# TODO: FIX THE DATA OVERWRITE AND STATE PROBLEMS
 
 def load_silver_data():
     """
@@ -83,15 +84,39 @@ def generate_surrogate_keys(entities_dict):
         - increments the ids
     """
     logger.info("Generating surrogate keys for dimensions...")
-    for entity_name, df in entities_dict.items():
-        if df.empty:
+    gold_path = getattr(settings, 'GOLD_PATH', '../lakehouse/gold')
+    updated_gold_dims = {}
+    
+    for entity_name, silver_df in entities_dict.items():
+        if silver_df.empty:
             continue
+            
         # Drop the plural 's' for the column name (e.g., vendors -> vendor_sk)
         sk_col = f"{entity_name[:-1]}_sk" if entity_name.endswith('s') else f"{entity_name}_sk"
-        df[sk_col] = range(1, len(df) + 1)
-        entities_dict[entity_name] = df
+        natural_key = silver_df.columns[0]
         
-    return entities_dict
+        dim_file = os.path.join(gold_path, "star_schema", f"dim_{entity_name}", f"{entity_name}_data.parquet")
+        
+        if os.path.exists(dim_file):
+            gold_df = pd.read_parquet(dim_file, engine='pyarrow')
+            # Identify purely new entities not already in Gold
+            new_entities = silver_df[~silver_df[natural_key].isin(gold_df[natural_key])].copy()
+            
+            if not new_entities.empty:
+                max_sk = gold_df[sk_col].max()
+                if pd.isna(max_sk): max_sk = 0
+                new_entities[sk_col] = range(int(max_sk) + 1, int(max_sk) + 1 + len(new_entities))
+                updated_dim = pd.concat([gold_df, new_entities]).reset_index(drop=True)
+            else:
+                updated_dim = gold_df
+        else:
+            # First run, generate from 1
+            updated_dim = silver_df.copy()
+            updated_dim[sk_col] = range(1, len(updated_dim) + 1)
+            
+        updated_gold_dims[entity_name] = updated_dim
+        
+    return updated_gold_dims
 
 def update_fact_with_ids(fact_df, entities_dict):
     """
@@ -146,32 +171,50 @@ def create_business_aggregates(fact_df):
 def save_to_gold(fact_df, entities_dict, aggregates_dict):
     """
         function to persist the finalized Star Schema and business aggregates 
-        into the Gold layer.
+        into the Gold layer. Uses Append for facts and Merge for dimensions/aggregates.
     """
+    import time
     gold_path = getattr(settings, 'GOLD_PATH', '../lakehouse/gold')
     os.makedirs(gold_path, exist_ok=True)
     
     logger.info("Saving Star Schema and Aggregates to Gold layer...")
     
-    # Save Star Schema (Fact)
+    # 1. Save Star Schema (Fact) - Append partitioned file
     if fact_df is not None and not fact_df.empty:
         fact_path = os.path.join(gold_path, "star_schema", "fact_trips")
         os.makedirs(fact_path, exist_ok=True)
-        fact_df.to_parquet(os.path.join(fact_path, "trips_data.parquet"), engine='pyarrow', index=False)
+        timestamp = int(time.time())
+        fact_file = os.path.join(fact_path, f"trips_data_{timestamp}.parquet")
+        fact_df.to_parquet(fact_file, engine='pyarrow', index=False)
         
-    # Save Star Schema (Dimensions)
+    # 2. Save Star Schema (Dimensions) - Overwrite with fully updated dimension
     for entity_name, df in entities_dict.items():
         if not df.empty:
             dim_path = os.path.join(gold_path, "star_schema", f"dim_{entity_name}")
             os.makedirs(dim_path, exist_ok=True)
-            df.to_parquet(os.path.join(dim_path, f"{entity_name}_data.parquet"), engine='pyarrow', index=False)
+            dim_file = os.path.join(dim_path, f"{entity_name}_data.parquet")
+            df.to_parquet(dim_file, engine='pyarrow', index=False)
             
-    # Save Aggregates
+    # 3. Save Aggregates - Merge and Re-Aggregate
     for agg_name, df in aggregates_dict.items():
         if not df.empty:
             agg_path = os.path.join(gold_path, "business_aggregates", agg_name)
             os.makedirs(agg_path, exist_ok=True)
-            df.to_parquet(os.path.join(agg_path, f"{agg_name}.parquet"), engine='pyarrow', index=False)
+            agg_file = os.path.join(agg_path, f"{agg_name}.parquet")
+            
+            if os.path.exists(agg_file):
+                old_df = pd.read_parquet(agg_file, engine='pyarrow')
+                merged_df = pd.concat([old_df, df])
+                # If it's our daily revenue table, group by date and sum them again
+                if agg_name == 'daily_revenue_and_trips':
+                    merged_df = merged_df.groupby('pickup_date').agg(
+                        total_trips=('total_trips', 'sum'),
+                        total_revenue=('total_revenue', 'sum')
+                    ).reset_index()
+            else:
+                merged_df = df
+                
+            merged_df.to_parquet(agg_file, engine='pyarrow', index=False)
             
     logger.info("Successfully saved data to Gold layer.")
 
