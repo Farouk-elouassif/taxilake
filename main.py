@@ -1,6 +1,7 @@
 import logging
 import settings
 import sys
+from pyspark.sql import SparkSession
 
 # Import the orchestrator functions from each layer
 from extract.extract import extract
@@ -16,6 +17,12 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 
+# spark = (
+#     SparkSession.builder
+#         .appName("Taxilake-ELT")
+
+    
+# )
 # def main1():
 #     """
 #         Master orchestrator for the NYC TLC Lakehouse ETL pipeline.
