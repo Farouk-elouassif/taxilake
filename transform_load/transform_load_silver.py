@@ -14,259 +14,623 @@
 # 3. extract diffrent entities (vendors, rate_codes, payemnt_types)
 # 4. for each entity augment data by adding desc etc
 
-import pandas as pd
+
 import os
-import logging
-import settings
 import json
+import logging
+from datetime import datetime
+
+from delta.tables import DeltaTable
+from pyspark.sql.functions import (
+    col,
+    upper,
+    trim,
+    to_timestamp,
+    when,
+    year,
+    month,
+    sha2,
+    to_json,
+    struct
+)
+
+import settings
+
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(filename=settings.LOG_FILE, 
-                    encoding='utf-8', 
-                    level=logging.DEBUG,     
-                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-# NOTE: KEEP IN MIND SCD 1 AND 2
-# NOTE: rate_code is empty but we keep it as entitiy for future months datasets
-# NOTE: IN THE ENTITEIS THERE IS OVERWRITE INSTEAD OF MERGE
-def load_bronze_data():
-    """
-        Load the raw parquet data from the Bronze layer into a Pandas DataFrame.
-        This function should scan the bronze directory for files to process.
-        Returns a tuple: (DataFrame, list_of_loaded_files).
-    """
-    bronze_path = settings.BRONZE_PATH
-    if not os.path.exists(bronze_path):
-        logger.error(f"Bronze layer path does not exist: {bronze_path}")
-        return None, []
-        
-    processed_files_path = settings.SILVER_PROCESSED_FILES_FILE
-    processed_files = {}
-    if os.path.exists(processed_files_path):
-        try:
-            with open(processed_files_path, 'r') as f:
-                processed_files = json.load(f)
-        except json.JSONDecodeError:
-            pass
 
-    unhandled_files = []
-    # Walk the directory tree to find all parquet files
-    for root, dirs, files in os.walk(bronze_path):
-        for file in files:
-            if file.endswith(".parquet"):
-                # Use a relative path from the bronze_path as the unique identifier
-                rel_path = os.path.relpath(os.path.join(root, file), bronze_path)
-                if rel_path not in processed_files or processed_files[rel_path].get("status") != "success":
-                    unhandled_files.append(os.path.join(root, file))
-                    
-    if not unhandled_files:
-        logger.info("No new Bronze files found to process.")
-        return None, []
-        
-    logger.info(f"Found {len(unhandled_files)} new Bronze files to load.")
-    try:
-        # pd.read_parquet accepts a list of file paths natively!
-        df = pd.read_parquet(unhandled_files, engine='pyarrow')
-        logger.info(f"Successfully loaded Bronze data. Shape: {df.shape}")
-        return df, unhandled_files
-    except Exception as e:
-        logger.error(f"Failed to load data from Bronze layer: {e}")
-        return None, []
+logging.basicConfig(
+    filename=settings.LOG_FILE,
+    encoding="utf-8",
+    level=logging.DEBUG,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+
+
+def load_bronze_data(spark):
+    """
+    Load the Bronze Delta table and return the data for the
+    current Silver processing window.
+
+    Incremental strategy:
+        - The watermark stores the last successfully processed month.
+        - The next month is the month to process.
+        - A one-month lookback captures late-arriving data.
+        - The watermark is only updated after the Silver MERGE succeeds.
+
+    Example:
+
+        Watermark = 2025-01
+        Processing month = 2025-02
+
+        Processing window:
+            2025-01-01 <= pickup_datetime < 2025-03-01
+
+        This includes February data and late-arriving January data.
+
+    Returns:
+        tuple:
+            incremental_df: DataFrame containing the processing window.
+            new_watermark: Month that should become the new watermark.
+    """
+
+    bronze_path = settings.BRONZE_PATH
+    watermark_path = settings.SILVER_WATERMARK_FILE
+
+    if not os.path.exists(bronze_path):
+        logger.error(
+            f"Bronze layer path does not exist: {bronze_path}"
+        )
+        return None, None
+
+    watermark = None
+
+    if os.path.exists(watermark_path):
+        try:
+            with open(watermark_path, "r") as f:
+                state = json.load(f)
+
+            watermark = state.get("last_processed_month")
+
+        except json.JSONDecodeError:
+            logger.warning(
+                f"Could not parse {watermark_path}. "
+                "Starting Silver processing from the beginning."
+            )
+
+    bronze_df = (
+        spark.read
+        .format("delta")
+        .load(bronze_path)
+    )
+
+    if watermark is None:
+
+        first_month = (
+            bronze_df
+            .select(
+                year("Trip_Pickup_DateTime").alias("year"),
+                month("Trip_Pickup_DateTime").alias("month")
+            )
+            .orderBy("year", "month")
+            .first()
+        )
+
+        if first_month is None:
+            logger.info("Bronze Delta table is empty.")
+            return None, None
+
+        processing_month = datetime(
+            first_month["year"],
+            first_month["month"],
+            1
+        )
+
+    else:
+
+        watermark_date = datetime.strptime(
+            watermark,
+            "%Y-%m"
+        )
+
+        if watermark_date.month == 12:
+            processing_month = datetime(
+                watermark_date.year + 1,
+                1,
+                1
+            )
+        else:
+            processing_month = datetime(
+                watermark_date.year,
+                watermark_date.month + 1,
+                1
+            )
+
+    if processing_month.month == 1:
+        window_start = datetime(
+            processing_month.year - 1,
+            12,
+            1
+        )
+    else:
+        window_start = datetime(
+            processing_month.year,
+            processing_month.month - 1,
+            1
+        )
+
+    if processing_month.month == 12:
+        window_end = datetime(
+            processing_month.year + 1,
+            1,
+            1
+        )
+    else:
+        window_end = datetime(
+            processing_month.year,
+            processing_month.month + 1,
+            1
+        )
+
+    bronze_df = bronze_df.withColumn(
+        "Trip_Pickup_DateTime",
+        to_timestamp("Trip_Pickup_DateTime")
+    )
+
+    incremental_df = bronze_df.filter(
+        (col("Trip_Pickup_DateTime") >= window_start) &
+        (col("Trip_Pickup_DateTime") < window_end)
+    )
+
+    new_watermark = processing_month.strftime("%Y-%m")
+
+    logger.info(
+        f"Processing Silver window: "
+        f"{window_start.strftime('%Y-%m-%d')} -> "
+        f"{window_end.strftime('%Y-%m-%d')}"
+    )
+
+    return incremental_df, new_watermark
+
 
 def clean_data(df):
     """
-        Clean the raw data:
-        - 1. Standardize column names (lowercase, replace spaces with underscores)
-        - 2. Map schema variations to uniform names (e.g., tpep_pickup_datetime to pickup_datetime)
-        - 3. Drop all duplicate rows
-        - 4. Fill NaN/Null values in numeric columns with the column mean
-        - 5. Remove trips with negative fare_amount
-        - 6. Remove trips with zero passenger_count
-        - 7. Ensure pickup_datetime is strictly less than dropoff_datetime
+    Clean and standardize the Bronze data using Spark transformations.
+
+    Cleaning rules are based on the NYC TLC EDA:
+
+        - Standardize column names to lowercase snake_case.
+        - Rename legacy column names to the Silver schema.
+        - Cast pickup and dropoff timestamps to TimestampType.
+        - Remove exact duplicate rows.
+        - Remove trips with invalid timestamp ordering.
+        - Remove unrealistic trip durations.
+        - Keep passenger counts between 1 and 6.
+        - Normalize payment_type values.
+        - Normalize missing rate_code values.
+        - Nullify coordinates outside the NYC bounding box.
+        - Keep zero-distance trips.
+        - Generate a deterministic record hash.
     """
-    if df is None or df.empty:
-        return df
+
+    if df is None:
+        return None
 
     logger.info("Starting data cleaning process...")
-    initial_shape = df.shape
-    
-    # 1. Standardize column names (lowercase, strip whitespace, replace spaces with underscores)
-    df.columns = [str(col).strip().lower().replace(" ", "_") for col in df.columns]
-    
-    # Map common variations to a standard schema
+
+    standardized_columns = [
+        str(column).strip().lower().replace(" ", "_")
+        for column in df.columns
+    ]
+
+    df = df.toDF(*standardized_columns)
+
     rename_map = {
-        'tpep_pickup_datetime': 'pickup_datetime',
-        'lpep_pickup_datetime': 'pickup_datetime',
-        'trip_pickup_datetime': 'pickup_datetime',
-        'tpep_dropoff_datetime': 'dropoff_datetime',
-        'lpep_dropoff_datetime': 'dropoff_datetime',
-        'trip_dropoff_datetime': 'dropoff_datetime'
+        "trip_pickup_datetime": "pickup_datetime",
+        "tpep_pickup_datetime": "pickup_datetime",
+        "lpep_pickup_datetime": "pickup_datetime",
+
+        "trip_dropoff_datetime": "dropoff_datetime",
+        "tpep_dropoff_datetime": "dropoff_datetime",
+        "lpep_dropoff_datetime": "dropoff_datetime",
+
+        "trip_distance": "trip_distance",
+
+        "start_lon": "start_lon",
+        "start_lat": "start_lat",
+        "end_lon": "end_lon",
+        "end_lat": "end_lat",
+
+        "fare_amt": "fare_amount",
+        "tip_amt": "tip_amount",
+        "tolls_amt": "tolls_amount",
+        "total_amt": "total_amount",
+
+        "payment_type": "payment_type",
+        "rate_code": "rate_code"
     }
-    df = df.rename(columns=rename_map)
 
-    # 2. Drop duplicates
-    df = df.drop_duplicates()
-    logger.info(f"Dropped {initial_shape[0] - len(df)} duplicate rows.")
+    for old_name, new_name in rename_map.items():
 
-    # 3. Replace NaN values with the mean for numeric columns
-    numeric_cols = df.select_dtypes(include=['number']).columns
-    for col in numeric_cols:
-        if df[col].isnull().any():
-            mean_val = df[col].mean()
-            df[col] = df[col].fillna(mean_val)
-            
-    # 4. Remove obvious invalid trips
-    if 'fare_amount' in df.columns:
-        df = df[df['fare_amount'] >= 0]
-    if 'passenger_count' in df.columns:
-        df = df[df['passenger_count'] > 0]
-        
-    # 5. Ensure pickup time is strictly before dropoff time
-    if 'pickup_datetime' in df.columns and 'dropoff_datetime' in df.columns:
-        # Convert to datetime if they aren't already
-        df['pickup_datetime'] = pd.to_datetime(df['pickup_datetime'])
-        df['dropoff_datetime'] = pd.to_datetime(df['dropoff_datetime'])
-        df = df[df['pickup_datetime'] < df['dropoff_datetime']]
-    # TODO: SEARCH THE SOURCE OF THE if in 'payemnt_types' problem, why does it not work?   
-    # 6. Standardize payment method strings (e.g., 'CASH', 'Cash' -> 'CASH')
-    df['payment_type'] = df['payment_type'].str.strip().str.lower()
-    logger.info(f"Finished data cleaning. Shape changed from {initial_shape} to {df.shape}.")
+        if old_name in df.columns and new_name not in df.columns:
+
+            df = df.withColumnRenamed(
+                old_name,
+                new_name
+            )
+
+    if "pickup_datetime" in df.columns:
+        df = df.withColumn(
+            "pickup_datetime",
+            to_timestamp("pickup_datetime")
+        )
+
+    if "dropoff_datetime" in df.columns:
+        df = df.withColumn(
+            "dropoff_datetime",
+            to_timestamp("dropoff_datetime")
+        )
+
+    df = df.dropDuplicates()
+
+    if (
+        "pickup_datetime" in df.columns
+        and "dropoff_datetime" in df.columns
+    ):
+
+        df = df.filter(
+            col("dropoff_datetime") > col("pickup_datetime")
+        )
+
+        duration_minutes = (
+            (
+                col("dropoff_datetime").cast("long")
+                - col("pickup_datetime").cast("long")
+            ) / 60
+        )
+
+        df = df.filter(
+            duration_minutes <= 1440
+        )
+
+    if "passenger_count" in df.columns:
+
+        df = df.filter(
+            col("passenger_count").between(1, 6)
+        )
+
+    if "payment_type" in df.columns:
+
+        df = df.withColumn(
+            "payment_type",
+            upper(trim(col("payment_type")))
+        )
+
+    if "rate_code" in df.columns:
+
+        df = df.withColumn(
+            "rate_code",
+            col("rate_code").cast("string")
+        )
+
+    if "start_lon" in df.columns:
+
+        df = df.withColumn(
+            "start_lon",
+            when(
+                col("start_lon").between(-74.5, -73.5),
+                col("start_lon")
+            )
+        )
+
+    if "start_lat" in df.columns:
+
+        df = df.withColumn(
+            "start_lat",
+            when(
+                col("start_lat").between(40.4, 41.0),
+                col("start_lat")
+            )
+        )
+
+    if "end_lon" in df.columns:
+
+        df = df.withColumn(
+            "end_lon",
+            when(
+                col("end_lon").between(-74.5, -73.5),
+                col("end_lon")
+            )
+        )
+
+    if "end_lat" in df.columns:
+
+        df = df.withColumn(
+            "end_lat",
+            when(
+                col("end_lat").between(40.4, 41.0),
+                col("end_lat")
+            )
+        )
+
+    hash_columns = [
+        "vendor_name",
+        "pickup_datetime",
+        "dropoff_datetime",
+        "passenger_count",
+        "trip_distance",
+        "start_lon",
+        "start_lat",
+        "end_lon",
+        "end_lat",
+        "fare_amount",
+        "tip_amount",
+        "tolls_amount",
+        "total_amount",
+        "payment_type",
+        "rate_code"
+    ]
+
+    hash_columns = [
+        column
+        for column in hash_columns
+        if column in df.columns
+    ]
+
+    df = df.withColumn(
+        "record_hash",
+        sha2(
+            to_json(
+                struct(
+                    *[
+                        col(column)
+                        for column in hash_columns
+                    ]
+                )
+            ),
+            256
+        )
+    )
+
+    logger.info("Finished data cleaning.")
+
     return df
+
 
 def extract_entities(df):
     """
-        Extract different entities from the main dataset to prepare for modeling.
-        Entities include:
-        - Vendors
-        - Rate Codes
-        - Payment Types
-        
-        Returns a dictionary of separate DataFrames for these entities.
+    Extract dimension entities from the cleaned trip DataFrame.
+
+    Entities:
+        - vendors
+        - rate_codes
+        - payment_types
+
+    New values are discovered automatically from the data.
+    No hardcoded vendor or payment mappings are required.
     """
-    logger.info("Extracting entities for dimensional modeling...")
+
+    if df is None:
+        return {}
+
+    logger.info(
+        "Extracting entities for dimensional modeling..."
+    )
+
     entities = {}
-    
-    if 'vendor_name' in df.columns.str.lower():
-        entities['vendors'] = df[['vendor_name']].drop_duplicates().reset_index(drop=True)
-        
-    if 'rate_code' in df.columns.str.lower():
-        entities['rate_codes'] = df[['rate_code']].drop_duplicates().reset_index(drop=True)
-        
-    if 'payment_type' in df.columns.str.lower():
-        entities['payment_types'] = df[['payment_type']].drop_duplicates().reset_index(drop=True)
-        
-    logger.info(f"Extracted {len(entities)} entities.")
+
+    if "vendor_name" in df.columns:
+
+        entities["vendors"] = (
+            df.select("vendor_name")
+            .dropDuplicates()
+        )
+
+    if "rate_code" in df.columns:
+
+        entities["rate_codes"] = (
+            df.select("rate_code")
+            .dropDuplicates()
+        )
+
+    if "payment_type" in df.columns:
+
+        entities["payment_types"] = (
+            df.select("payment_type")
+            .dropDuplicates()
+        )
+
+    logger.info(
+        f"Extracted {len(entities)} entities."
+    )
+
     return entities
 
-def augment_entities(entities):
-    """
-        For each extracted entity, augment the data by adding descriptive columns.
-    """
-    logger.info("Augmenting dimension entities with descriptions...")
-    
-    if 'vendors' in entities:
-        vendor_map = {
-            'VTS': 'Vehicle Tracking System',
-            'DDS': 'Digital Dispatch System',
-            'CMT': 'Creative Mobile Technologies',
-            '1': 'Creative Mobile Technologies', # Backwards compatibility if numeric
-            '2': 'Vehicle Tracking System'
-        }
-        df_v = entities['vendors']
-        # Map vendor names (ensure type is string for the map)
-        df_v['vendor_desc'] = df_v['vendor_name'].astype(str).map(vendor_map).fillna('Unknown Vendor')
-        entities['vendors'] = df_v
-        
-    if 'payment_types' in entities:
-        df_p = entities['payment_types']
-        # Add currency/devise column
-        df_p['devise'] = 'USD'
-        entities['payment_types'] = df_p
-        
-    logger.info("Successfully augmented entities.")
-    return entities
 
-def save_to_silver(fact_df, entities_dict):
+def save_to_silver(spark, fact_df, entities_dict):
     """
-        Save the cleaned fact table and the augmented dimension tables 
-        into the Silver layer. Uses Append for facts and Merge for dimensions.
+    Save the cleaned fact table and dimension tables to Silver.
+
+    Fact table:
+        Uses Delta MERGE with record_hash to make the process
+        idempotent across overlapping lookback windows.
+
+    Dimension tables:
+        Use their natural key to insert only new entities.
     """
-    import time
-    silver_path = getattr(settings, 'SILVER_PATH', '../lakehouse/silver')
-    os.makedirs(silver_path, exist_ok=True)
-    
-    logger.info("Saving Fact and Dimension tables to Silver layer...")
-    
-    # 1. Save the Fact Table (Append by creating a new partitioned file)
-    if fact_df is not None and not fact_df.empty:
-        fact_path = os.path.join(silver_path, "fact_trips")
-        os.makedirs(fact_path, exist_ok=True)
-        timestamp = int(time.time())
-        fact_file = os.path.join(fact_path, f"trips_data_{timestamp}.parquet")
-        fact_df.to_parquet(fact_file, engine='pyarrow', index=False)
-        logger.info(f"Saved Fact table partition to {fact_file}")
-        
-    # 2. Save the Dimension Tables (Merge with existing to preserve history)
+
+    silver_path = settings.SILVER_PATH
+
+    os.makedirs(
+        silver_path,
+        exist_ok=True
+    )
+
+    logger.info(
+        "Saving fact and dimension tables to Silver."
+    )
+
+    if fact_df is not None:
+
+        fact_path = os.path.join(
+            silver_path,
+            "fact_trips"
+        )
+
+        if not os.path.exists(fact_path):
+
+            (
+                fact_df.write
+                .format("delta")
+                .mode("overwrite")
+                .save(fact_path)
+            )
+
+            logger.info(
+                f"Created fact table: {fact_path}"
+            )
+
+        else:
+
+            delta_table = DeltaTable.forPath(
+                spark,
+                fact_path
+            )
+
+            (
+                delta_table.alias("target")
+                .merge(
+                    fact_df.alias("source"),
+                    "target.record_hash = source.record_hash"
+                )
+                .whenNotMatchedInsertAll()
+                .execute()
+            )
+
+            logger.info(
+                "Merged fact data into Silver."
+            )
+
     for entity_name, entity_df in entities_dict.items():
-        if not entity_df.empty:
-            dim_path = os.path.join(silver_path, f"dim_{entity_name}")
-            os.makedirs(dim_path, exist_ok=True)
-            dim_file = os.path.join(dim_path, f"{entity_name}_data.parquet")
-            
-            if os.path.exists(dim_file):
-                old_df = pd.read_parquet(dim_file, engine='pyarrow')
-                # Concat and drop duplicates based strictly on the natural key
-                merged_df = pd.concat([old_df, entity_df]).drop_duplicates(subset=[entity_df.columns[0]], keep='first').reset_index(drop=True)
-            else:
-                merged_df = entity_df
-                
-            merged_df.to_parquet(dim_file, engine='pyarrow', index=False)
-            logger.info(f"Saved merged Dimension table {entity_name} to {dim_file}")
-            
-    logger.info("Successfully saved all tables to the Silver layer.")
 
-def transform_silver():
+        if entity_df is None:
+            continue
+
+        if entity_df.limit(1).count() == 0:
+            continue
+
+        dimension_path = os.path.join(
+            silver_path,
+            f"dim_{entity_name}"
+        )
+
+        if not os.path.exists(dimension_path):
+
+            (
+                entity_df.write
+                .format("delta")
+                .mode("overwrite")
+                .save(dimension_path)
+            )
+
+            logger.info(
+                f"Created dimension table: {entity_name}"
+            )
+
+            continue
+
+        delta_table = DeltaTable.forPath(
+            spark,
+            dimension_path
+        )
+
+        natural_key = entity_df.columns[0]
+
+        (
+            delta_table.alias("target")
+            .merge(
+                entity_df.alias("source"),
+                f"target.{natural_key} = source.{natural_key}"
+            )
+            .whenNotMatchedInsertAll()
+            .execute()
+        )
+
+        logger.info(
+            f"Merged dimension table: {entity_name}"
+        )
+
+    logger.info(
+        "Silver tables saved successfully."
+    )
+
+
+def update_watermark(new_watermark):
     """
-        The main orchestration function for the Silver layer.
-        1. Load bronze data
-        2. Clean data
-        3. Extract entities
-        4. Augment entities
-        5. Save everything to the silver layer
-        6. Update the processed files state tracker
+    Update the Silver watermark after a successful Silver load.
     """
-    df, loaded_files = load_bronze_data()
-    if df is None or df.empty:
-        logger.info("No data to transform. Exiting silver transformation.")
+
+    watermark_path = settings.SILVER_WATERMARK_FILE
+
+    state = {
+        "last_processed_month": new_watermark,
+        "updated_at": datetime.now().isoformat()
+    }
+
+    with open(watermark_path, "w") as f:
+        json.dump(
+            state,
+            f,
+            indent=4
+        )
+
+    logger.info(
+        f"Silver watermark updated to {new_watermark}."
+    )
+
+
+def transform_silver(spark):
+    """
+    Run the complete Silver transformation process.
+
+    The watermark is updated only after all Silver tables
+    have been successfully written.
+    """
+
+    logger.info(
+        "Starting Silver transformation."
+    )
+
+    df, new_watermark = load_bronze_data(spark)
+
+    if df is None:
+        logger.info(
+            "No Bronze data available for Silver processing."
+        )
         return
-        
+
     df = clean_data(df)
-    
+
+    if df is None:
+        logger.info(
+            "No data remaining after cleaning."
+        )
+        return
+
     entities = extract_entities(df)
-    entities = augment_entities(entities)
-    
-    save_to_silver(df, entities)
-    
-    # Mark files as successfully processed
-    processed_files_path = settings.SILVER_PROCESSED_FILES_FILE
-    processed_files = {}
-    if os.path.exists(processed_files_path):
-        try:
-            with open(processed_files_path, 'r') as f:
-                processed_files = json.load(f)
-        except json.JSONDecodeError:
-            pass
-            
-    from datetime import datetime
-    for file in loaded_files:
-        # Use relative path as the key, consistent with load_bronze_data
-        rel_path = os.path.relpath(file, settings.BRONZE_PATH)
-        processed_files[rel_path] = {
-            "status": "success",
-            "processed_at": datetime.now().isoformat()
-        }
-        
-    with open(processed_files_path, 'w') as f:
-        json.dump(processed_files, f, indent=4)
-        
-    logger.info("Silver transformation complete and state tracker updated.")
+
+    save_to_silver(
+        spark,
+        df,
+        entities
+    )
+
+    update_watermark(
+        new_watermark
+    )
+
+    logger.info(
+        "Silver transformation completed successfully."
+    )
+
 
