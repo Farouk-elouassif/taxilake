@@ -5,3 +5,4 @@ services:
       - ../etl/logs:/app/logs:z
       - ../taxidata:/app/taxidata:z
       - ../lakehouse:/app/lakehouse:z
+      - .:/app:z
